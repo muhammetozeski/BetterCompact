@@ -1,10 +1,11 @@
 using System.Text;
+using System.Text.Json;
 
 namespace BetterCompactAntigravity;
 
 /// <summary>
-/// Minimal zero-dependency protobuf wire reader for Antigravity step metadata,
-/// tool calls, reasoning blocks, and generation metadata.
+/// Minimal zero-dependency protobuf wire reader for Antigravity step payloads,
+/// metadata, tool calls, reasoning blocks, checkpoints, and generation metadata.
 /// </summary>
 static class ProtobufReader
 {
@@ -17,6 +18,26 @@ static class ProtobufReader
 
     internal readonly record struct GenMetadataInfo(string? ModelDisplay, string? ModelSlug, long? ContextLimit);
 
+    internal readonly record struct SendMessageCall(string Recipient, string Message);
+
+    internal readonly record struct UserStepData(string Text, List<string> ImagePaths);
+
+    internal readonly record struct PlannerStepData(string ResponseText, string? ReasoningText, List<SendMessageCall> SendMessages);
+
+    internal readonly record struct SystemMessageData(string EventType, string RawMessage, string CleanAgentMessage, string SenderId, string Title);
+
+    internal readonly record struct TrajectoryMetadataInfo(
+        string ParentConversationId,
+        string RootConversationId,
+        string WorkspaceUri,
+        string SubagentType,
+        string SubagentRole,
+        string SubagentPrompt);
+
+    internal readonly record struct ParentReferenceInfo(
+        string ParentConversationId,
+        int BranchStepIndex);
+
     /// <summary>Extracts created (f1) and completed (f8/f7/f32) timestamps from a step metadata blob.</summary>
     public static StepTimestamps ExtractTimestamps(ReadOnlySpan<byte> metadata)
     {
@@ -24,7 +45,7 @@ static class ProtobufReader
         DateTimeOffset? completed = null;
 
         int pos = 0;
-        while (TryReadField(metadata, ref pos, out int field, out int wireType, out ulong varint, out ReadOnlySpan<byte> bytes))
+        while (TryReadField(metadata, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
         {
             if (wireType != 2) continue;
             if (field == 1)
@@ -54,7 +75,7 @@ static class ProtobufReader
         return default;
     }
 
-    /// <summary>Extracts the invoked tool name from metadata.f4.f2 on tool steps (step_type = 132).</summary>
+    /// <summary>Extracts the invoked tool name from metadata.f4.f2 on tool steps.</summary>
     public static string? ExtractToolName(ReadOnlySpan<byte> metadata)
     {
         int pos = 0;
@@ -71,10 +92,12 @@ static class ProtobufReader
         return null;
     }
 
-    /// <summary>Extracts image media paths (f19.f9) from a user step payload (step_type = 14).</summary>
-    public static List<string> ExtractUserImagePaths(ReadOnlySpan<byte> stepPayload)
+    /// <summary>Extracts user text (f19.f2 or f19.f3[].f1) and image media paths (f19.f9) from a user step payload (step_type = 14).</summary>
+    public static UserStepData ExtractUserStep(ReadOnlySpan<byte> stepPayload)
     {
-        List<string> paths = [];
+        string userResponse = string.Empty;
+        List<string> itemTexts = [];
+        List<string> imagePaths = [];
 
         int pos = 0;
         while (TryReadField(stepPayload, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
@@ -83,47 +106,51 @@ static class ProtobufReader
             int innerPos = 0;
             while (TryReadField(bytes, ref innerPos, out int innerField, out int innerWire, out _, out ReadOnlySpan<byte> innerBytes))
             {
-                if (innerWire != 2 || innerField != 9) continue;
+                if (innerWire != 2 || innerBytes.Length == 0) continue;
 
-                string mime = string.Empty;
-                string path = string.Empty;
-                int mediaPos = 0;
-                while (TryReadField(innerBytes, ref mediaPos, out int mediaField, out int mediaWire, out _, out ReadOnlySpan<byte> mediaBytes))
+                if (innerField == 2)
                 {
-                    if (mediaWire != 2 || mediaBytes.Length == 0) continue;
-                    if (mediaField == 1) mime = Encoding.UTF8.GetString(mediaBytes).Trim();
-                    else if (mediaField == 5) path = Encoding.UTF8.GetString(mediaBytes).Trim();
+                    userResponse = Encoding.UTF8.GetString(innerBytes);
                 }
+                else if (innerField == 3)
+                {
+                    string? itemText = ExtractFirstStringField(innerBytes, targetField: 1);
+                    if (!string.IsNullOrEmpty(itemText))
+                        itemTexts.Add(itemText);
+                }
+                else if (innerField == 9)
+                {
+                    string mime = string.Empty;
+                    string path = string.Empty;
+                    int mediaPos = 0;
+                    while (TryReadField(innerBytes, ref mediaPos, out int mediaField, out int mediaWire, out _, out ReadOnlySpan<byte> mediaBytes))
+                    {
+                        if (mediaWire != 2 || mediaBytes.Length == 0) continue;
+                        if (mediaField == 1) mime = Encoding.UTF8.GetString(mediaBytes).Trim();
+                        else if (mediaField == 5) path = Encoding.UTF8.GetString(mediaBytes).Trim();
+                    }
 
-                if (IsImageMedia(mime, path))
-                    paths.Add(path);
+                    if (IsImageMedia(mime, path))
+                        imagePaths.Add(path);
+                }
             }
         }
 
-        return paths;
+        string text = !string.IsNullOrWhiteSpace(userResponse)
+            ? userResponse
+            : string.Concat(itemTexts);
+
+        return new UserStepData(text.Trim(), imagePaths);
     }
 
-    static bool IsImageMedia(string mime, string path)
+    /// <summary>Extracts assistant response text (f20.f8 / f20.f1), reasoning (f20.f3), and send_message tool calls (f20.f7) from step_type = 15.</summary>
+    public static PlannerStepData ExtractPlannerStep(ReadOnlySpan<byte> stepPayload)
     {
-        if (mime.Length > 0)
-            return mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+        string? response = null;
+        string? modifiedResponse = null;
+        string? reasoning = null;
+        List<SendMessageCall> sendMessages = [];
 
-        string ext = Path.GetExtension(path);
-        return ext.Equals(".png", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".tif", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".tiff", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".avif", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".heic", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Extracts the planner reasoning text from step_payload.f20.f3 on step_type = 15.</summary>
-    public static string? ExtractReasoningText(ReadOnlySpan<byte> stepPayload)
-    {
         int pos = 0;
         while (TryReadField(stepPayload, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
         {
@@ -131,14 +158,182 @@ static class ProtobufReader
             int innerPos = 0;
             while (TryReadField(bytes, ref innerPos, out int innerField, out int innerWire, out _, out ReadOnlySpan<byte> innerBytes))
             {
-                if (innerWire == 2 && innerField == 3 && innerBytes.Length > 0)
+                if (innerWire != 2 || innerBytes.Length == 0) continue;
+                switch (innerField)
                 {
-                    string text = Encoding.UTF8.GetString(innerBytes).Trim();
-                    if (text.Length > 0) return text;
+                    case 1:
+                        response = Encoding.UTF8.GetString(innerBytes).Trim();
+                        break;
+                    case 8:
+                        modifiedResponse = Encoding.UTF8.GetString(innerBytes).Trim();
+                        break;
+                    case 3:
+                        string think = Encoding.UTF8.GetString(innerBytes).Trim();
+                        if (think.Length > 0) reasoning = think;
+                        break;
+                    case 7:
+                        if (TryExtractSendMessageToolCall(innerBytes, out SendMessageCall sendCall))
+                            sendMessages.Add(sendCall);
+                        break;
+                }
+            }
+        }
+
+        string finalResponse = !string.IsNullOrWhiteSpace(modifiedResponse)
+            ? modifiedResponse
+            : (response ?? string.Empty);
+
+        return new PlannerStepData(finalResponse, reasoning, sendMessages);
+    }
+
+    /// <summary>Extracts system message fields (f114) from step_type = 101, including agent_message payloads for subagents.</summary>
+    public static SystemMessageData ExtractSystemMessage(ReadOnlySpan<byte> stepPayload)
+    {
+        string eventType = string.Empty;
+        string rawMessage = string.Empty;
+        string cleanAgentMessage = string.Empty;
+        string senderId = string.Empty;
+        string title = string.Empty;
+
+        int pos = 0;
+        while (TryReadField(stepPayload, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
+        {
+            if (wireType != 2 || field != 114) continue;
+            int innerPos = 0;
+            while (TryReadField(bytes, ref innerPos, out int innerField, out int innerWire, out _, out ReadOnlySpan<byte> innerBytes))
+            {
+                if (innerWire != 2 || innerBytes.Length == 0) continue;
+                switch (innerField)
+                {
+                    case 1:
+                        rawMessage = Encoding.UTF8.GetString(innerBytes).Trim();
+                        break;
+                    case 2:
+                        string? renderTitle = ExtractFirstStringField(innerBytes, targetField: 1);
+                        if (!string.IsNullOrWhiteSpace(renderTitle))
+                            title = renderTitle.Trim();
+                        break;
+                    case 3:
+                        eventType = Encoding.UTF8.GetString(innerBytes).Trim();
+                        break;
+                    case 4:
+                        int amPos = 0;
+                        while (TryReadField(innerBytes, ref amPos, out int amField, out int amWire, out _, out ReadOnlySpan<byte> amBytes))
+                        {
+                            if (amWire != 2 || amBytes.Length == 0) continue;
+                            if (amField == 3) senderId = Encoding.UTF8.GetString(amBytes).Trim();
+                            else if (amField == 4) cleanAgentMessage = Encoding.UTF8.GetString(amBytes).Trim();
+                            else if (amField == 10 && string.IsNullOrWhiteSpace(title))
+                            {
+                                string? amTitle = ExtractFirstStringField(amBytes, targetField: 1);
+                                if (!string.IsNullOrWhiteSpace(amTitle))
+                                    title = amTitle.Trim();
+                            }
+                        }
+                        break;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(cleanAgentMessage) &&
+            eventType.Equals("agent_message", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(rawMessage))
+        {
+            cleanAgentMessage = ExtractContentFromMessageEnvelope(rawMessage);
+        }
+
+        return new SystemMessageData(eventType, rawMessage, cleanAgentMessage, senderId, title);
+    }
+
+    /// <summary>Extracts checkpoint session summary text (f30.f5) from step_type = 23.</summary>
+    public static string? ExtractCheckpointSummary(ReadOnlySpan<byte> stepPayload)
+    {
+        int pos = 0;
+        while (TryReadField(stepPayload, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
+        {
+            if (wireType != 2 || field != 30) continue;
+            int innerPos = 0;
+            while (TryReadField(bytes, ref innerPos, out int innerField, out int innerWire, out _, out ReadOnlySpan<byte> innerBytes))
+            {
+                if (innerWire == 2 && innerField == 5 && innerBytes.Length > 0)
+                {
+                    string summary = Encoding.UTF8.GetString(innerBytes).Trim();
+                    if (summary.Length > 0) return summary;
                 }
             }
         }
         return null;
+    }
+
+    /// <summary>Extracts parent ID, workspace URI, and subagent role/prompt from trajectory_metadata_blob.</summary>
+    public static TrajectoryMetadataInfo ExtractTrajectoryMetadata(ReadOnlySpan<byte> blob)
+    {
+        string parentId = string.Empty;
+        string rootId = string.Empty;
+        string workspaceUri = string.Empty;
+        string fallbackWorkspaceUri = string.Empty;
+        string subagentType = string.Empty;
+        string subagentRole = string.Empty;
+        string subagentPrompt = string.Empty;
+
+        int pos = 0;
+        while (TryReadField(blob, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
+        {
+            if (wireType != 2 || bytes.Length == 0) continue;
+            switch (field)
+            {
+                case 1:
+                    if (string.IsNullOrWhiteSpace(fallbackWorkspaceUri))
+                        fallbackWorkspaceUri = ExtractFirstStringField(bytes, targetField: 1) ?? string.Empty;
+                    break;
+                case 5:
+                    parentId = Encoding.UTF8.GetString(bytes).Trim();
+                    break;
+                case 6:
+                    rootId = Encoding.UTF8.GetString(bytes).Trim();
+                    break;
+                case 7:
+                    if (string.IsNullOrWhiteSpace(workspaceUri))
+                        workspaceUri = Encoding.UTF8.GetString(bytes).Trim();
+                    break;
+                case 8:
+                    int subPos = 0;
+                    while (TryReadField(bytes, ref subPos, out int sf, out int sw, out _, out ReadOnlySpan<byte> sb))
+                    {
+                        if (sw != 2 || sb.Length == 0) continue;
+                        if (sf == 1) subagentType = Encoding.UTF8.GetString(sb).Trim();
+                        else if (sf == 2) subagentRole = Encoding.UTF8.GetString(sb).Trim();
+                        else if (sf == 3) subagentPrompt = Encoding.UTF8.GetString(sb).Trim();
+                    }
+                    break;
+            }
+        }
+
+        return new TrajectoryMetadataInfo(
+            parentId,
+            rootId,
+            string.IsNullOrWhiteSpace(workspaceUri) ? fallbackWorkspaceUri : workspaceUri,
+            subagentType,
+            subagentRole,
+            subagentPrompt);
+    }
+
+    /// <summary>Extracts parent conversation ID (f6) and branch step index (f2) from parent_references.data.</summary>
+    public static ParentReferenceInfo ExtractParentReference(ReadOnlySpan<byte> blob)
+    {
+        string parentConversationId = string.Empty;
+        int branchStepIndex = 0;
+
+        int pos = 0;
+        while (TryReadField(blob, ref pos, out int field, out int wireType, out ulong varint, out ReadOnlySpan<byte> bytes))
+        {
+            if (field == 2 && wireType == 0 && varint <= int.MaxValue)
+                branchStepIndex = (int)varint;
+            else if (field == 6 && wireType == 2 && bytes.Length > 0)
+                parentConversationId = Encoding.UTF8.GetString(bytes).Trim();
+        }
+
+        return new ParentReferenceInfo(parentConversationId, branchStepIndex);
     }
 
     /// <summary>Extracts model display name, slug, and context window limit from a gen_metadata.data blob.</summary>
@@ -173,6 +368,97 @@ static class ProtobufReader
         }
 
         return new GenMetadataInfo(display, slug, contextLimit);
+    }
+
+    /// <summary>Extracts clean content from "[Message] timestamp=... sender=... content=..." envelopes.</summary>
+    public static string ExtractContentFromMessageEnvelope(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        const string marker = "content=";
+        int idx = raw.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return raw.Trim();
+        string body = raw[(idx + marker.Length)..];
+        int endTag = body.IndexOf("</SYSTEM_MESSAGE>", StringComparison.Ordinal);
+        if (endTag >= 0) body = body[..endTag];
+        return body.Trim();
+    }
+
+    /// <summary>Parses a send_message tool call's arguments JSON into a clean <see cref="SendMessageCall"/>.</summary>
+    public static bool TryParseSendMessageArguments(string? argumentsJson, out SendMessageCall call)
+    {
+        call = default;
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return false;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(argumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            string message = string.Empty;
+            string recipient = string.Empty;
+            foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                if (prop.Name.Equals("Message", StringComparison.OrdinalIgnoreCase))
+                    message = prop.Value.GetString()?.Trim() ?? string.Empty;
+                else if (prop.Name.Equals("Recipient", StringComparison.OrdinalIgnoreCase))
+                    recipient = prop.Value.GetString()?.Trim() ?? string.Empty;
+            }
+            if (message.Length == 0) return false;
+            call = new SendMessageCall(recipient, message);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool IsImageMedia(string mime, string path)
+    {
+        if (mime.Length > 0)
+            return mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+
+        string ext = Path.GetExtension(path);
+        return ext.Equals(".png", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".tif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".tiff", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".avif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".heic", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool TryExtractSendMessageToolCall(ReadOnlySpan<byte> toolCallBytes, out SendMessageCall call)
+    {
+        call = default;
+        string? name = null;
+        string? argsJson = null;
+
+        int pos = 0;
+        while (TryReadField(toolCallBytes, ref pos, out int f, out int wt, out _, out ReadOnlySpan<byte> b))
+        {
+            if (wt != 2 || b.Length == 0) continue;
+            if (f == 2) name = Encoding.UTF8.GetString(b).Trim();
+            else if (f == 3) argsJson = Encoding.UTF8.GetString(b);
+        }
+
+        if (!string.Equals(name, "send_message", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return TryParseSendMessageArguments(argsJson, out call);
+    }
+
+    static string? ExtractFirstStringField(ReadOnlySpan<byte> bytes, int targetField)
+    {
+        int pos = 0;
+        while (TryReadField(bytes, ref pos, out int f, out int wt, out _, out ReadOnlySpan<byte> b))
+        {
+            if (wt == 2 && f == targetField && b.Length > 0)
+                return Encoding.UTF8.GetString(b);
+        }
+        return null;
     }
 
     static long? ExtractContextLimitFromF9(ReadOnlySpan<byte> f9)
@@ -222,7 +508,6 @@ static class ProtobufReader
             else if (field == 2) nanos = (long)val;
         }
 
-        // Valid Unix seconds range: 2020-01-01 to 2100-01-01.
         if (seconds < 1_577_836_800L || seconds > 4_102_444_800L)
             return null;
 

@@ -16,7 +16,8 @@ BetterCompact exports AI agent conversations into clean, compact Markdown transc
 
 ## Features
 
-- **Standardized Metadata Header:** Session UUID, title, harness, primary model & effort, model family, multi-model shares, working directory, start/end duration, context fill, billing token totals (excluding cache hits), cache hit ratio, message/exclusion counts, top used tools, size reduction, and source paths.
+- **Standardized Metadata Header:** Session UUID, title, harness, primary model & effort, model family, multi-model shares, chat kind/location (local, remote CloudProxy, subagent, `/btw` side chat, fork), parent/root session links, branch point, working directory, start/end duration, context fill, billing token totals (excluding cache hits), cache hit ratio, message/exclusion counts, top used tools, size reduction, and source paths. Pass `--minimal` (`--no-meta`) to keep only the session UUID.
+- **Antigravity Full Coverage:** Exports local SQLite conversations, remote CloudProxy conversations (via live Language Server RPC with automatic daemon discovery), subagent sessions (including parent instructions and `send_message` reports), `/btw` side chats, and brain `transcript.jsonl` fallbacks.
 - **Standardized File Naming:** `HarnessName_Model_SessionTitle.md` (with `_1.md`, `_2.md`, ... suffixes only when split).
 - **Optional Table of Contents (`--Contents`):** Adds an `İçindekiler` block at the top and labels messages sequentially (`k1`, `a1`, `k2`, `a2`, ...).
 - **Collapsible Reasoning (`--reasoning` / `--thinking`):** Renders model thinking/reasoning blocks inside `<details>` blocks with line and size summaries.

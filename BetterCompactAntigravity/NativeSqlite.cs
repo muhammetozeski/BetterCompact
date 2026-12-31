@@ -27,6 +27,7 @@ sealed class NativeSqlite : IDisposable
             if (database != IntPtr.Zero) SqliteClose(database);
             throw new IOException($"Veritabanı açılamadı ({path}): {error}");
         }
+        SqliteBusyTimeout(database, 3000);
         return new NativeSqlite(database);
     }
 
@@ -99,6 +100,9 @@ sealed class NativeSqlite : IDisposable
 
     [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_close", CallingConvention = CallingConvention.Cdecl)]
     static extern int SqliteClose(IntPtr database);
+
+    [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_busy_timeout", CallingConvention = CallingConvention.Cdecl)]
+    static extern int SqliteBusyTimeout(IntPtr database, int milliseconds);
 
     /// <summary>Steps through one prepared query and reads columns safely.</summary>
     public sealed class SqliteStatement : IDisposable

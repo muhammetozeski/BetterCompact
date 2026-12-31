@@ -3,13 +3,15 @@ using System.Text;
 namespace BetterCompactAntigravity;
 
 /// <summary>
-/// Exports Antigravity (Gemini) conversations into standardized, optionally split Markdown files.
+/// Exports Antigravity (Gemini) conversations (local, remote/cloudproxy, subagent, and /btw)
+/// into standardized, optionally split Markdown files.
 /// </summary>
 static class Program
 {
     const int ExitSuccess = 0;
     const int ExitFailure = 1;
     const string DatabaseExtension = ".db";
+    const string JsonlExtension = ".jsonl";
 
     static int Main(string[] arguments)
     {
@@ -23,7 +25,7 @@ static class Program
                 CommonCommandLine.PrintHelp(
                     "BetterCompactAntigravity.exe",
                     "Antigravity / Gemini",
-                    "Antigravity sohbet UUID'si veya .db dosya yolu",
+                    "Antigravity sohbet UUID'si, uzak kaynak yolu, .db veya transcript .jsonl yolu",
                     splitsByDefault: false);
                 return ExitSuccess;
             }
@@ -35,7 +37,7 @@ static class Program
                     CommonCommandLine.PrintHelp(
                         "BetterCompactAntigravity.exe",
                         "Antigravity / Gemini",
-                        "Antigravity sohbet UUID'si veya .db dosya yolu",
+                        "Antigravity sohbet UUID'si, uzak kaynak yolu, .db veya transcript .jsonl yolu",
                         splitsByDefault: false);
                     return ExitSuccess;
                 }
@@ -66,25 +68,58 @@ static class Program
             return;
         }
 
-        string input = Environment.ExpandEnvironmentVariables(options.Input).Trim('"');
-        string conversationId = ResolveConversationId(input);
-        string databasePath = File.Exists(input) && input.EndsWith(DatabaseExtension, StringComparison.OrdinalIgnoreCase)
-            ? Path.GetFullPath(input)
-            : Path.Combine(ConversationReader.DefaultAntigravityFolder(), "conversations", conversationId + DatabaseExtension);
+        string input = Environment.ExpandEnvironmentVariables(options.Input).Trim('"').Trim();
+        (string conversationId, string? explicitPath, string? explicitCascadeId) = ResolveInput(input);
 
-        CompactDocument document = new ConversationReader(options).Read(conversationId, databasePath);
+        CompactDocument document = new ConversationReader(options).Read(conversationId, explicitPath, explicitCascadeId);
         ExportPipeline.WriteAndReport(document, options);
     }
 
-    static string ResolveConversationId(string input)
+    static (string ConversationId, string? ExplicitPath, string? ExplicitCascadeId) ResolveInput(string input)
     {
-        string candidate = File.Exists(input) && input.EndsWith(DatabaseExtension, StringComparison.OrdinalIgnoreCase)
-            ? Path.GetFileNameWithoutExtension(input)
-            : input;
+        if (input.EndsWith(DatabaseExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            string fullPath = Path.GetFullPath(input);
+            string stem = Path.GetFileNameWithoutExtension(fullPath);
+            string id = Guid.TryParse(stem, out Guid parsed) ? parsed.ToString("D") : stem;
+            return (id, fullPath, null);
+        }
 
-        if (!Guid.TryParse(candidate, out Guid parsed))
-            throw new ArgumentException($"Geçerli bir Antigravity sohbet UUID'si veya .db yolu değil: {input}");
+        if (input.EndsWith(JsonlExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            string fullPath = Path.GetFullPath(input);
+            string id = ExtractGuidFromPath(fullPath) ?? Path.GetFileNameWithoutExtension(fullPath);
+            return (id, fullPath, null);
+        }
 
-        return parsed.ToString("D");
+        if (Guid.TryParse(input, out Guid directGuid))
+        {
+            string dashed = directGuid.ToString("D");
+            // Preserve non-dashed remote subagent IDs (e.g. 32-hex) as primary cascadeId candidate.
+            string? rawCandidate = !input.Equals(dashed, StringComparison.OrdinalIgnoreCase) ? input : null;
+            return (dashed, null, rawCandidate);
+        }
+
+        // Support full remote resource paths like "v1/default/jetski_remote_agents_3p_devbox/<uuid>".
+        int lastSlash = input.LastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash + 1 < input.Length)
+        {
+            string tail = input[(lastSlash + 1)..];
+            if (Guid.TryParse(tail, out Guid tailGuid))
+                return (tailGuid.ToString("D"), null, input);
+        }
+
+        throw new ArgumentException($"Geçerli bir Antigravity sohbet UUID'si, uzak kaynak yolu, .db veya .jsonl yolu değil: {input}");
+    }
+
+    static string? ExtractGuidFromPath(string fullPath)
+    {
+        string[] segments = fullPath.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = segments.Length - 1; i >= 0; i--)
+        {
+            if (Guid.TryParse(segments[i], out Guid parsed))
+                return parsed.ToString("D");
+        }
+        return null;
     }
 }

@@ -245,6 +245,27 @@ public static class MarkdownComposer
         CompactStatistics stats = document.Statistics;
         StringBuilder sb = new();
 
+        if (options.MinimalMetadata)
+        {
+            sb.AppendLine($"- **Sohbet UUID:** `{meta.SessionId}`");
+            sb.AppendLine();
+            sb.AppendLine("---");
+            sb.AppendLine();
+
+            if (options.IncludeToc)
+            {
+                sb.AppendLine("İçindekiler:");
+                sb.AppendLine("{");
+                sb.AppendLine();
+                sb.AppendLine("}");
+                sb.AppendLine();
+                sb.AppendLine("---");
+                sb.AppendLine();
+            }
+
+            return sb.ToString();
+        }
+
         sb.AppendLine($"# {meta.Title.ReplaceLineEndings(" ").Trim()}");
         sb.AppendLine();
         sb.AppendLine($"- **Sohbet UUID:** `{meta.SessionId}`");
@@ -261,6 +282,15 @@ public static class MarkdownComposer
 
         if (!string.IsNullOrWhiteSpace(meta.ParentSessionId))
             sb.AppendLine($"- **Üst Sohbet UUID:** `{meta.ParentSessionId}`");
+
+        if (meta.ExtraMetadata is { Count: > 0 })
+        {
+            foreach (KeyValuePair<string, string> entry in meta.ExtraMetadata)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Key) && !string.IsNullOrWhiteSpace(entry.Value))
+                    sb.AppendLine($"- **{entry.Key}:** {entry.Value}");
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(meta.WorkingDirectory))
             sb.AppendLine($"- **Çalışma Klasörü:** `{meta.WorkingDirectory}`");
@@ -400,8 +430,10 @@ public static class MarkdownComposer
         string prefix = tag != null ? $"[{tag}] " : string.Empty;
         string label = message.Kind switch
         {
+            CompactMessageKind.User when message.Subtitle.Length > 0 => $"## {prefix}{message.Subtitle}",
             CompactMessageKind.User => $"## {prefix}Kullanıcı",
             CompactMessageKind.SlashCommand => $"## {prefix}Komut",
+            CompactMessageKind.Assistant when message.Subtitle.Length > 0 => $"## {prefix}{assistantName} ({message.Subtitle})",
             CompactMessageKind.Assistant => $"## {prefix}{assistantName}",
             CompactMessageKind.AssistantCommentary => $"## {prefix}{assistantName} (Ara Not)",
             CompactMessageKind.Injected when message.Subtitle.Length > 0 => $"## Enjekte ({message.Subtitle})",

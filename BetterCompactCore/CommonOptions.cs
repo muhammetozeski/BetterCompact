@@ -21,7 +21,8 @@ public sealed record CommonOptions(
     int MaxPartLines,
     bool ListMode,
     int ListLimit,
-    string FindQuery)
+    string FindQuery,
+    bool MinimalMetadata = false)
 {
     public const int DefaultMaxMessageBytes = 65536;
     public const int DefaultOpeningBytes = 512;
@@ -63,6 +64,7 @@ public static class CommonCommandLine
         bool listMode = false;
         int listLimit = CommonOptions.DefaultListLimit;
         string findQuery = string.Empty;
+        bool minimalMetadata = false;
 
         for (int i = 0; i < arguments.Length; i++)
         {
@@ -118,6 +120,13 @@ public static class CommonCommandLine
 
                 case "--no-tools":
                     keepTools = false;
+                    break;
+
+                case "--minimal":
+                case "--no-meta":
+                case "--short-meta":
+                case "--sade":
+                    minimalMetadata = true;
                     break;
 
                 case "--split":
@@ -216,7 +225,8 @@ public static class CommonCommandLine
             maxPartLines,
             listMode,
             listLimit,
-            findQuery);
+            findQuery,
+            minimalMetadata);
         return true;
     }
 
@@ -241,6 +251,7 @@ public static class CommonCommandLine
         sb.AppendLine("  --summaries                   Eski sıkıştırma özetlerini dahil eder");
         sb.AppendLine("  --everything                  Tüm isteğe bağlı blokları dahil eder");
         sb.AppendLine("  --no-tools                    Araç çağrısı özet satırlarını gizler");
+        sb.AppendLine("  --minimal, --no-meta          Üst meta bilgileri çıkarır, yalnızca sohbet UUID'sini tutar");
         sb.AppendLine("  --max-message <bayt>          Mesaj boyut sınırı (varsayılan: 65536, 0 = sınırsız)");
         sb.AppendLine("  --keep-opening <bayt>         Kırpılan mesajdan korunacak başlangıç (varsayılan: 512)");
         sb.AppendLine("  --split                       Çıktıyı 44 KB / 700 satır parçalara böler");

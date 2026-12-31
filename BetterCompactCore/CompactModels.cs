@@ -95,7 +95,8 @@ public sealed record CompactMetadata(
     DateTimeOffset? EndedAt,
     DateTimeOffset ExportedAt,
     TokenUsageSummary? TokenUsage,
-    long SourceSizeBytes);
+    long SourceSizeBytes,
+    IReadOnlyList<KeyValuePair<string, string>>? ExtraMetadata = null);
 
 /// <summary>Represents a fully extracted conversation ready for Markdown composition.</summary>
 public sealed record CompactDocument(
@@ -119,7 +120,7 @@ public static class ModelNaming
     {
         if (string.IsNullOrWhiteSpace(modelName)) return "Bilinmiyor";
         string lower = modelName.ToLowerInvariant();
-        if (lower.Contains("gemini") || lower.Contains("neon") || lower.Contains("hydrogen")) return "Gemini";
+        if (lower.Contains("gemini") || lower.Contains("neon") || lower.Contains("hydrogen") || lower.Contains("helium") || lower.Contains("carbon")) return "Gemini";
         if (lower.Contains("claude") || lower.Contains("opus") || lower.Contains("sonnet") || lower.Contains("haiku") || lower.Contains("fable")) return "Claude";
         if (lower.Contains("gpt") || lower.Contains("codex") || lower.StartsWith("o1") || lower.StartsWith("o3") || lower.StartsWith("o4")) return "GPT";
         if (lower.Contains("deepseek")) return "DeepSeek";

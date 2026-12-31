@@ -11,6 +11,7 @@ namespace BetterCompactAntigravity;
 sealed class ConversationReader
 {
     const bool IsLogEnabled = true;
+    const int UserStepType = 14;
     const int ToolCallStepType = 132;
     const int ActivityStepType = 101;
     const int GenerationStepType = 15;
@@ -127,7 +128,7 @@ sealed class ConversationReader
             TotalEntries: Math.Max(summary.StepCount, scan.TotalSteps),
             UnreadableEntries: 0,
             DuplicateEntries: 0,
-            UserMessages: baseMessages.Count(m => m.Kind == CompactMessageKind.User),
+            UserMessages: finalMessages.Count(m => m.Kind == CompactMessageKind.User),
             SlashCommands: 0,
             AssistantMessages: finalMessages.Count(m => m.Kind == CompactMessageKind.Assistant),
             ReasoningBlocks: scan.ReasoningEntries.Count,
@@ -147,16 +148,50 @@ sealed class ConversationReader
     {
         // Build an ordered timeline combining FTS user/assistant messages, reasoning blocks, and tool calls.
         List<(int StepIndex, int OrderPriority, CompactMessage Message)> timeline = [];
+        HashSet<int> handledUserImageSteps = [];
 
         foreach (IndexedMessage msg in ftsMessages)
         {
             scan.StepTimestampsByIdx.TryGetValue(msg.StepIndex, out DateTimeOffset? ts);
             (string trimmed, bool wasTruncated) = ExportPipeline.ApplySizeLimit(msg.Text.Trim(), options);
             if (wasTruncated) oversizedCount++;
-            if (trimmed.Length == 0) continue;
+
+            UserImageInfo? images = null;
+            if (msg.Kind == CompactMessageKind.User &&
+                scan.UserImagesByIdx.TryGetValue(msg.StepIndex, out UserImageInfo foundImages))
+            {
+                images = foundImages;
+                handledUserImageSteps.Add(msg.StepIndex);
+            }
+
+            if (trimmed.Length == 0 && images == null) continue;
 
             int priority = msg.Kind == CompactMessageKind.User ? 10 : 30;
-            timeline.Add((msg.StepIndex, priority, new CompactMessage(msg.Kind, ts, trimmed)));
+            timeline.Add((
+                msg.StepIndex,
+                priority,
+                new CompactMessage(
+                    msg.Kind,
+                    ts,
+                    trimmed,
+                    ImageCount: images?.Count ?? 0,
+                    ImagePaths: images?.ExistingPaths)));
+        }
+
+        // Preserve user steps that contained only images (no text indexed in FTS).
+        foreach ((int stepIdx, UserImageInfo images) in scan.UserImagesByIdx)
+        {
+            if (handledUserImageSteps.Contains(stepIdx)) continue;
+            scan.StepTimestampsByIdx.TryGetValue(stepIdx, out DateTimeOffset? ts);
+            timeline.Add((
+                stepIdx,
+                10,
+                new CompactMessage(
+                    CompactMessageKind.User,
+                    ts,
+                    string.Empty,
+                    ImageCount: images.Count,
+                    ImagePaths: images.ExistingPaths)));
         }
 
         if (options.KeepReasoning)
@@ -239,7 +274,7 @@ sealed class ConversationReader
         using NativeSqlite db = NativeSqlite.OpenReadOnly(path);
 
         using (NativeSqlite.SqliteStatement stmt = db.Prepare(
-            "SELECT idx, step_type, metadata, CASE WHEN step_type = 15 THEN step_payload ELSE NULL END FROM steps ORDER BY idx ASC;"))
+            "SELECT idx, step_type, metadata, CASE WHEN step_type IN (14, 15) THEN step_payload ELSE NULL END FROM steps ORDER BY idx ASC;"))
         {
             while (stmt.Read())
             {
@@ -266,6 +301,25 @@ sealed class ConversationReader
 
                 switch (stepType)
                 {
+                    case UserStepType:
+                        byte[] userPayload = stmt.GetBlob(3);
+                        if (userPayload.Length > 0)
+                        {
+                            List<string> rawImagePaths = ProtobufReader.ExtractUserImagePaths(userPayload);
+                            if (rawImagePaths.Count > 0)
+                            {
+                                List<string> existingPaths = [];
+                                foreach (string rawPath in rawImagePaths)
+                                {
+                                    string? normalized = NormalizeLocalFilePath(rawPath);
+                                    if (!string.IsNullOrWhiteSpace(normalized) && File.Exists(normalized))
+                                        existingPaths.Add(normalized);
+                                }
+                                scan.UserImagesByIdx[idx] = new UserImageInfo(rawImagePaths.Count, existingPaths);
+                            }
+                        }
+                        break;
+
                     case GenerationStepType:
                         scan.GenerationSteps++;
                         if (metadata.Length > 0)
@@ -460,10 +514,25 @@ sealed class ConversationReader
         return string.Empty;
     }
 
+    static string? NormalizeLocalFilePath(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return null;
+        string trimmed = rawPath.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri) && uri.IsFile)
+        {
+            string unescaped = Uri.UnescapeDataString(uri.AbsolutePath);
+            if (unescaped.Length >= 3 && unescaped[0] == '/' && unescaped[2] == ':')
+                unescaped = char.ToUpperInvariant(unescaped[1]) + unescaped[2..];
+            return unescaped.Replace('/', Path.DirectorySeparatorChar);
+        }
+        return trimmed.Replace('/', Path.DirectorySeparatorChar);
+    }
+
     readonly record struct StepOffset(int StepIndex, int ByteOffset);
     readonly record struct IndexedMessage(int StepIndex, CompactMessageKind Kind, string Text);
     readonly record struct ReasoningEntry(int StepIndex, DateTimeOffset? Timestamp, string Text);
     readonly record struct ToolEvent(int StepIndex, string ToolName);
+    readonly record struct UserImageInfo(int Count, IReadOnlyList<string> ExistingPaths);
     readonly record struct SummaryRow(string Title, DateTimeOffset? LastUserInput, DateTimeOffset? LastModified, int StepCount, string WorkspacePath, string ParentConversationId);
 
     sealed class StepScanResult
@@ -477,6 +546,7 @@ sealed class ConversationReader
         public DateTimeOffset? EarliestTimestamp;
         public DateTimeOffset? LatestTimestamp;
         public Dictionary<int, DateTimeOffset?> StepTimestampsByIdx { get; } = [];
+        public Dictionary<int, UserImageInfo> UserImagesByIdx { get; } = [];
 
         public int MeasuredApiCalls;
         public long TotalNewInput;

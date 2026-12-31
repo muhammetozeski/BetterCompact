@@ -28,7 +28,7 @@ public static class NewTempResolver
             return (expanded, null);
         }
 
-        string? newTempDir = TryCreateViaNewTemp(topicFolderName);
+        string? newTempDir = TryCreateViaNewTemp();
         if (!string.IsNullOrEmpty(newTempDir))
         {
             Directory.CreateDirectory(newTempDir);
@@ -45,16 +45,14 @@ public static class NewTempResolver
         return (fallback, null);
     }
 
-    static string? TryCreateViaNewTemp(string folderName)
+    static string? TryCreateViaNewTemp()
     {
-        string safeName = FileNameBuilder.ToPascalSegment(folderName, 40, "BetterCompact");
         try
         {
             using Process process = new();
             process.StartInfo = new ProcessStartInfo
             {
                 FileName = "NewTemp",
-                Arguments = safeName,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

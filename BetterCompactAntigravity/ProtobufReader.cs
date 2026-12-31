@@ -71,6 +71,56 @@ static class ProtobufReader
         return null;
     }
 
+    /// <summary>Extracts image media paths (f19.f9) from a user step payload (step_type = 14).</summary>
+    public static List<string> ExtractUserImagePaths(ReadOnlySpan<byte> stepPayload)
+    {
+        List<string> paths = [];
+
+        int pos = 0;
+        while (TryReadField(stepPayload, ref pos, out int field, out int wireType, out _, out ReadOnlySpan<byte> bytes))
+        {
+            if (wireType != 2 || field != 19) continue;
+            int innerPos = 0;
+            while (TryReadField(bytes, ref innerPos, out int innerField, out int innerWire, out _, out ReadOnlySpan<byte> innerBytes))
+            {
+                if (innerWire != 2 || innerField != 9) continue;
+
+                string mime = string.Empty;
+                string path = string.Empty;
+                int mediaPos = 0;
+                while (TryReadField(innerBytes, ref mediaPos, out int mediaField, out int mediaWire, out _, out ReadOnlySpan<byte> mediaBytes))
+                {
+                    if (mediaWire != 2 || mediaBytes.Length == 0) continue;
+                    if (mediaField == 1) mime = Encoding.UTF8.GetString(mediaBytes).Trim();
+                    else if (mediaField == 5) path = Encoding.UTF8.GetString(mediaBytes).Trim();
+                }
+
+                if (IsImageMedia(mime, path))
+                    paths.Add(path);
+            }
+        }
+
+        return paths;
+    }
+
+    static bool IsImageMedia(string mime, string path)
+    {
+        if (mime.Length > 0)
+            return mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+
+        string ext = Path.GetExtension(path);
+        return ext.Equals(".png", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".tif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".tiff", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".avif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".heic", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Extracts the planner reasoning text from step_payload.f20.f3 on step_type = 15.</summary>
     public static string? ExtractReasoningText(ReadOnlySpan<byte> stepPayload)
     {

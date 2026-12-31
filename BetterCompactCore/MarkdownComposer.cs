@@ -195,8 +195,21 @@ public static class MarkdownComposer
             StringBuilder sb = new();
             sb.AppendLine(HeadingFor(message, document.Metadata.AssistantDisplayName, tag));
             sb.AppendLine();
-            sb.AppendLine(message.Text);
-            sb.AppendLine();
+            if (message.Text.Length > 0)
+            {
+                sb.AppendLine(message.Text);
+                sb.AppendLine();
+            }
+            if (message.ImageCount > 0)
+            {
+                sb.AppendLine($"[{message.ImageCount} resim atıldı]");
+                if (message.ImagePaths is { Count: > 0 })
+                {
+                    foreach (string imagePath in message.ImagePaths)
+                        sb.AppendLine($"- `{imagePath}`");
+                }
+                sb.AppendLine();
+            }
             blocks.Add(new RenderedBlock(sb.ToString(), tag));
         }
 

@@ -20,7 +20,9 @@ public sealed record CompactMessage(
     CompactMessageKind Kind,
     DateTimeOffset? Timestamp,
     string Text,
-    string Subtitle = "");
+    string Subtitle = "",
+    int ImageCount = 0,
+    IReadOnlyList<string>? ImagePaths = null);
 
 /// <summary>Represents the share of a model used during a conversation.</summary>
 public sealed record ModelUsageShare(string DisplayName, int Count, double Percentage);
